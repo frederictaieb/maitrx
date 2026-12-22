@@ -1,0 +1,434 @@
+<!-- REFRESH MODEL STATUS -->
+
+{% if request.url.path == "/dashboard/status" %}
+
+    {% for name, model in models.items() %}
+
+        <span
+            id="model-status-{{ name }}"
+            hx-swap-oob="true"
+        >
+
+            {% if model.loaded is none %}
+
+                <span class="orange">UNKNOWN</span>
+
+            {% elif model.loaded %}
+
+                <span class="green">LOADED</span>
+
+            {% else %}
+
+                <span class="muted">UNLOADED</span>
+
+            {% endif %}
+
+        </span>
+
+
+        <span
+            id="model-idle-{{ name }}"
+            hx-swap-oob="true"
+        >
+
+            {% set idle = tasks.idle_seconds.get(name) %}
+
+            {% if idle is not none %}
+                {{ idle | int }} s
+            {% else %}
+                —
+            {% endif %}
+
+        </span>
+
+    {% endfor %}
+
+{% endif %}
+
+
+<div class="dashboard-grid">
+
+
+    <!-- TASKS -->
+
+    <section>
+
+        <h2>Tasks</h2>
+
+        <div class="row">
+
+            <span>Status</span>
+
+            {% if tasks.busy %}
+                <span class="orange">BUSY</span>
+            {% else %}
+                <span class="green">IDLE</span>
+            {% endif %}
+
+        </div>
+
+        <div class="row">
+            <span>Active task</span>
+            <span>{{ tasks.active_task or "—" }}</span>
+        </div>
+
+        <div class="row">
+            <span>Pending tasks</span>
+            <span>{{ tasks.pending_tasks }}</span>
+        </div>
+
+        <div class="row">
+            <span>Duration</span>
+            <span>{{ tasks.duration_seconds or 0 }} s</span>
+        </div>
+
+    </section>
+
+
+    <!-- SYSTEM RESOURCES -->
+
+    <section>
+
+        <h2>System resources</h2>
+
+        <div class="row">
+
+            <span>
+                {{ resources.system.os }}
+                /
+                {{ resources.system.architecture }}
+            </span>
+
+            <span>
+                {{ resources.system.cpu_count }} cores
+            </span>
+
+        </div>
+
+        <div class="row">
+
+            <span>RAM</span>
+
+            <span>
+                {{ (resources.ram.used_mb / 1024) | round(2) }}
+                /
+                {{ (resources.ram.total_mb / 1024) | round(2) }}
+                GiB
+            </span>
+
+        </div>
+
+        <progress
+            value="{{ resources.ram.used_mb }}"
+            max="{{ resources.ram.total_mb }}"
+        ></progress>
+
+        <div class="row muted">
+
+            <span>
+                {{ (resources.ram.available_mb / 1024) | round(2) }}
+                GiB available
+            </span>
+
+            <span>
+                {{ resources.ram.percent }} %
+            </span>
+
+        </div>
+
+    </section>
+
+
+    <!-- INFERENCE DEVICES -->
+
+    <section>
+
+        <h2>Inference devices</h2>
+
+        {% for name, model in models.items() %}
+
+            <div class="row">
+
+                <span>{{ name | upper }}</span>
+
+                <span class="green">
+
+                    {% if name == "llm" %}
+
+                        Ollama
+
+                    {% elif name == "faceswap" %}
+
+                        {{ model.providers
+                            | join(" / ")
+                            | replace("ExecutionProvider", "")
+                        }}
+
+                    {% else %}
+
+                        {{ model.device | upper }}
+
+                    {% endif %}
+
+                </span>
+
+            </div>
+
+        {% endfor %}
+
+    </section>
+
+
+    <!-- GPU -->
+
+    <section>
+
+        <h2>GPU</h2>
+
+        <div class="row">
+
+            <span>Backend</span>
+
+            <span class="green">
+                {{ resources.gpu.backend | upper }}
+            </span>
+
+        </div>
+
+        {% if resources.gpu.backend == "mps" %}
+
+            <div class="row">
+
+                <span>PyTorch allocated</span>
+
+                <span>
+                    {{ resources.gpu.pytorch_allocated_mb }}
+                    MiB
+                </span>
+
+            </div>
+
+            <div class="row">
+
+                <span>Driver allocated</span>
+
+                <span>
+                    {{ resources.gpu.pytorch_driver_allocated_mb }}
+                    MiB
+                </span>
+
+            </div>
+
+            <progress
+                value="{{ resources.gpu.pytorch_driver_allocated_mb }}"
+                max="{{ resources.gpu.recommended_max_memory_mb }}"
+            ></progress>
+
+            <div class="row muted">
+
+                <span>Unified memory</span>
+
+                <span>
+                    {{ (resources.gpu.recommended_max_memory_mb / 1024) | round(2) }}
+                    GiB recommended
+                </span>
+
+            </div>
+
+        {% elif resources.gpu.backend == "cuda" %}
+
+            {% for gpu in resources.gpu.devices %}
+
+                <div class="row">
+                    <span>{{ gpu.name }}</span>
+                </div>
+
+                <div class="row">
+
+                    <span>VRAM</span>
+
+                    <span>
+                        {{ (gpu.used_mb / 1024) | round(2) }}
+                        /
+                        {{ (gpu.total_mb / 1024) | round(2) }}
+                        GiB
+                    </span>
+
+                </div>
+
+                <progress
+                    value="{{ gpu.used_mb }}"
+                    max="{{ gpu.total_mb }}"
+                ></progress>
+
+            {% endfor %}
+
+        {% else %}
+
+            <p class="muted">
+                No GPU available.
+            </p>
+
+        {% endif %}
+
+    </section>
+
+
+    <!-- MEMORY MANAGER -->
+
+    <section>
+
+        <h2>Memory manager</h2>
+
+        <div class="row">
+
+            <span>Enabled</span>
+
+            {% if memory.enabled %}
+                <span class="green">TRUE</span>
+            {% else %}
+                <span class="muted">FALSE</span>
+            {% endif %}
+
+        </div>
+
+        <div class="row">
+
+            <span>Strict mode</span>
+
+            <span>
+                {{ memory.strict_mode }}
+            </span>
+
+        </div>
+
+        {% if memory.last_decision %}
+
+            {% set decision = memory.last_decision %}
+
+            <div class="row">
+
+                <span>Last action</span>
+
+                <span class="orange">
+                    {{ decision.action | upper }}
+                </span>
+
+            </div>
+
+            <div class="row">
+
+                <span>Requested model</span>
+
+                <span>
+                    {{ decision.requested_model | upper }}
+                </span>
+
+            </div>
+
+            <div class="row">
+
+                <span>Unloaded models</span>
+
+                <span>
+                    {{ decision.unloaded_models
+                        | join(", ")
+                        | upper
+                        or "—"
+                    }}
+                </span>
+
+            </div>
+
+        {% else %}
+
+            <p class="muted">
+                No memory decision yet.
+            </p>
+
+        {% endif %}
+
+    </section>
+
+
+    <!-- MEMORY DECISION -->
+
+    <section>
+
+        <h2>Memory decision</h2>
+
+        {% if memory.last_decision %}
+
+            {% set info = memory.last_decision.memory %}
+
+            <div class="row">
+
+                <span>Available RAM</span>
+
+                <span>
+                    {{ (info.available_ram_mb / 1024) | round(2) }}
+                    GiB
+                </span>
+
+            </div>
+
+            <div class="row">
+
+                <span>Required RAM</span>
+
+                <span>
+                    {{ (info.required_ram_mb / 1024) | round(2) }}
+                    GiB
+                </span>
+
+            </div>
+
+            <div class="row">
+
+                <span>Sufficient memory</span>
+
+                {% if info.sufficient %}
+                    <span class="green">YES</span>
+                {% else %}
+                    <span class="orange">NO</span>
+                {% endif %}
+
+            </div>
+
+            {% if info.available_vram_mb is not none %}
+
+                <div class="row">
+
+                    <span>Available VRAM</span>
+
+                    <span>
+                        {{ (info.available_vram_mb / 1024) | round(2) }}
+                        GiB
+                    </span>
+
+                </div>
+
+                <div class="row">
+
+                    <span>Required VRAM</span>
+
+                    <span>
+                        {{ (info.required_vram_mb / 1024) | round(2) }}
+                        GiB
+                    </span>
+
+                </div>
+
+            {% endif %}
+
+        {% else %}
+
+            <p class="muted">
+                No memory decision yet.
+            </p>
+
+        {% endif %}
+
+    </section>
+
+</div>
