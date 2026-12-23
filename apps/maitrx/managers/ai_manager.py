@@ -6,6 +6,9 @@ from contextlib import asynccontextmanager
 from functools import wraps
 
 from starlette.concurrency import run_in_threadpool
+from apps.shared.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 class AIManager:
@@ -108,6 +111,7 @@ class AIManager:
     @asynccontextmanager
     async def execute(self, task_name: str):
 
+        queued_at = time.perf_counter()
         self.pending_tasks += 1
 
         try:
@@ -118,6 +122,7 @@ class AIManager:
 
             self.pending_tasks -= 1
 
+        wait_seconds = time.perf_counter() - queued_at
         self.active_task = task_name
         self.started_at = time.monotonic()
 
@@ -126,9 +131,18 @@ class AIManager:
 
         try:
 
+            memory_start = time.perf_counter()
+
             await self.prepare_memory(
                 task_name
             )
+
+            if task_name == "tts":
+                logger.info(
+                    "TTS_SCHEDULING wait=%.3fs memory_prepare=%.3fs",
+                    wait_seconds,
+                    time.perf_counter() - memory_start,
+                )
 
             execution_started = True
 

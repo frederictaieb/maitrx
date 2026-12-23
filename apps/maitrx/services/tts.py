@@ -1,5 +1,6 @@
 import time
 import gc
+import math
 
 from pathlib import Path
 
@@ -16,6 +17,10 @@ from apps.maitrx.helpers.chunking import ChunkingService
 from apps.shared.logger import get_logger
 
 logger = get_logger(__name__)
+
+# Qwen3-TTS-12Hz génère une trame audio toutes les 80 ms.
+AUDIO_TOKENS_PER_SECOND = 12.5
+MAX_TTS_ATTEMPTS = 2
 
 
 class TTSService:
@@ -65,52 +70,155 @@ class TTSService:
             start=1,
         ):
 
-            logger.info(
-                "Generating chunk %s/%s",
-                index,
-                len(chunks),
+            # 15 s pour 1-100 caractères, 25 s pour 101-200, etc.
+            max_audio_seconds = (
+                5 + 10 * math.ceil(len(chunk) / 100)
+            )
+            max_new_tokens = math.ceil(
+                max_audio_seconds * AUDIO_TOKENS_PER_SECOND
             )
 
-            start = time.perf_counter()
+            generation_kwargs = dict(options.to_kwargs())
+            generation_kwargs["max_new_tokens"] = max_new_tokens
 
-            wavs, sample_rate = model.generate_voice_clone(
-                text=chunk,
-                language=language,
-                voice_clone_prompt=voice_clone_prompt,
-                **options.to_kwargs(),
-            )
+            for attempt in range(1, MAX_TTS_ATTEMPTS + 1):
 
-            if not len(wavs):
-                raise RuntimeError(
-                    f"No audio for chunk {index}"
+                logger.info(
+                    "Generating chunk %s/%s attempt=%s/%s "
+                    "max_new_tokens=%s",
+                    index,
+                    len(chunks),
+                    attempt,
+                    MAX_TTS_ATTEMPTS,
+                    max_new_tokens,
                 )
 
-            if expected_sample_rate is None:
-                expected_sample_rate = sample_rate
+                start = time.perf_counter()
 
-            if sample_rate != expected_sample_rate:
-                raise RuntimeError(
-                    "Inconsistent sample rate"
+                wavs, sample_rate = model.generate_voice_clone(
+                    text=chunk,
+                    language=language,
+                    voice_clone_prompt=voice_clone_prompt,
+                    **generation_kwargs,
                 )
 
-            wav = self.normalize_wav(wavs[0])
+                inference_seconds = time.perf_counter() - start
 
-            generated_wavs.append(wav)
+                if not len(wavs):
+                    raise RuntimeError(
+                        f"No audio for chunk {index}"
+                    )
 
-            del wavs
+                if sample_rate <= 0:
+                    raise RuntimeError("Invalid sample rate")
 
-            gc.collect()
+                wav = self.normalize_wav(wavs[0])
 
-            if self.runtime.device == "cuda":
-                torch.cuda.empty_cache()
+                if not wav.size:
+                    raise RuntimeError(
+                        f"Empty audio for chunk {index}"
+                    )
 
-            elif self.runtime.device == "mps":
-                torch.mps.empty_cache()
+                audio_seconds = wav.size / sample_rate
 
-            logger.info(
-                "Chunk generated in %.2f seconds",
-                time.perf_counter() - start,
-            )
+                # La limite peut produire un WAV tronqué : le modèle ne
+                # retourne pas le motif d'arrêt. Rejeter les audios à
+                # moins de deux trames du plafond, avec une tolérance
+                # d'un échantillon pour les arrondis.
+                limit_reached = (
+                    audio_seconds >= (
+                        (max_new_tokens - 2)
+                        / AUDIO_TOKENS_PER_SECOND
+                        - 1 / sample_rate
+                    )
+                )
+
+                del wavs
+
+                if limit_reached:
+                    del wav
+
+                gc_start = time.perf_counter()
+                gc.collect()
+                gc_seconds = time.perf_counter() - gc_start
+
+                gpu_cache_start = time.perf_counter()
+
+                if self.runtime.device == "cuda":
+                    torch.cuda.empty_cache()
+
+                elif self.runtime.device == "mps":
+                    torch.mps.empty_cache()
+
+                gpu_cache_seconds = time.perf_counter() - gpu_cache_start
+                total_seconds = time.perf_counter() - start
+
+                logger.info(
+                    "TTS_CHUNK_TIMINGS chunk=%s/%s text_chars=%s "
+                    "audio_seconds=%.3f inference=%.3fs gc=%.3fs "
+                    "gpu_cache=%.3fs total=%.3fs attempt=%s/%s "
+                    "accepted=%s",
+                    index,
+                    len(chunks),
+                    len(chunk),
+                    audio_seconds,
+                    inference_seconds,
+                    gc_seconds,
+                    gpu_cache_seconds,
+                    total_seconds,
+                    attempt,
+                    MAX_TTS_ATTEMPTS,
+                    not limit_reached,
+                )
+
+                if limit_reached:
+
+                    logger.warning(
+                        "TTS_LIMIT_HIT chunk=%s/%s text_chars=%s "
+                        "audio_seconds=%.3f max_new_tokens=%s "
+                        "attempt=%s/%s",
+                        index,
+                        len(chunks),
+                        len(chunk),
+                        audio_seconds,
+                        max_new_tokens,
+                        attempt,
+                        MAX_TTS_ATTEMPTS,
+                    )
+
+                    if attempt == MAX_TTS_ATTEMPTS:
+                        raise RuntimeError(
+                            f"TTS length limit reached for chunk {index} "
+                            f"after {MAX_TTS_ATTEMPTS} attempts"
+                        )
+
+                    continue
+
+                if expected_sample_rate is None:
+                    expected_sample_rate = sample_rate
+
+                if sample_rate != expected_sample_rate:
+                    raise RuntimeError(
+                        "Inconsistent sample rate"
+                    )
+
+                generated_wavs.append(wav)
+
+                if attempt > 1:
+                    logger.info(
+                        "TTS_RETRY_OK chunk=%s/%s attempt=%s/%s",
+                        index,
+                        len(chunks),
+                        attempt,
+                        MAX_TTS_ATTEMPTS,
+                    )
+
+                logger.info(
+                    "Chunk generated in %.2f seconds",
+                    total_seconds,
+                )
+
+                break
 
         final_wav = np.concatenate(
             generated_wavs

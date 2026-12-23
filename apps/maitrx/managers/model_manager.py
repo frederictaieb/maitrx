@@ -15,6 +15,7 @@ from apps.maitrx.config import (
 )
 
 from apps.maitrx.routes.tts import runtime as qwen_runtime
+from apps.maitrx.routes.tts import voice_clone_service
 from apps.maitrx.routes.stt import runtime as whisper_runtime
 from apps.maitrx.routes.faceswap import runtime as insightface_runtime
 
@@ -250,6 +251,8 @@ class ModelManager:
 
         if model_name == "tts":
 
+            # Libérer les prompts vocaux avant de décharger Qwen.
+            voice_clone_service.clear_cache()
             qwen_runtime.model = None
 
         elif model_name == "stt":
